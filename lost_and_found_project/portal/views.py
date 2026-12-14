@@ -1,14 +1,16 @@
+from django.contrib.admin.views.decorators import staff_member_required
 from django.contrib import messages
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
-from django.utils import timezone
 
+from .claim_services import claim_form_initial, save_staff_claim
 from .forms import ClaimProcessingForm, ItemIntakeForm
 from .models import Item
 
 
+@staff_member_required
 def dashboard(request):
-    items = Item.objects.all()
+    items = Item.objects.prefetch_related('claims')
 
     status = request.GET.get('status')
     department = request.GET.get('department')
@@ -17,7 +19,7 @@ def dashboard(request):
     search = request.GET.get('q', '').strip()
 
     if status:
-        items = items.filter(status=status)
+        items = items.with_status(status)
     if department:
         items = items.filter(department__iexact=department)
     if location:
@@ -27,8 +29,8 @@ def dashboard(request):
             Q(item_name__icontains=search)
             | Q(item_description__icontains=search)
             | Q(finder_name__icontains=search)
-            | Q(claimant_name__icontains=search)
-        )
+            | Q(claims__claimant_name__icontains=search)
+        ).distinct()
 
     if department:
         items = items.filter(department__iexact=department)
@@ -62,6 +64,7 @@ def dashboard(request):
     })
 
 
+@staff_member_required
 def add_item(request):
     if request.method == 'POST':
         form = ItemIntakeForm(request.POST, request.FILES)
@@ -78,25 +81,25 @@ def add_item(request):
     })
 
 
+@staff_member_required
 def item_detail(request, item_id):
     item = get_object_or_404(Item, pk=item_id)
     return render(request, 'portal/item_detail.html', {
         'item': item,
-        'form': ClaimProcessingForm(instance=item),
+        'form': ClaimProcessingForm(initial=claim_form_initial(item)),
         'active_page': 'process_claim',
     })
 
 
+@staff_member_required
 def process_claim(request, item_id):
     if request.method != 'POST':
         return redirect('item_detail', item_id=item_id)
 
     item = get_object_or_404(Item, pk=item_id)
-    form = ClaimProcessingForm(request.POST, request.FILES, instance=item)
+    form = ClaimProcessingForm(request.POST, request.FILES)
     if form.is_valid():
-        item = form.save(commit=False)
-        item.date_claimed = timezone.localdate() if item.status == 'Claimed' else None
-        item.save()
+        save_staff_claim(item, form.cleaned_data, request.user)
         messages.success(request, 'Claim record updated.')
         return redirect('dashboard')
 

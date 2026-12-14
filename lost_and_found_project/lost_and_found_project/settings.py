@@ -23,11 +23,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-DEBUG = os.environ.get('DJANGO_DEBUG', 'true').strip().lower() in {'1', 'true', 'yes'}
+DJANGO_ENV = os.environ.get('DJANGO_ENV', 'development').strip().lower()
+if DJANGO_ENV not in {'development', 'test', 'production'}:
+    raise ImproperlyConfigured(
+        'DJANGO_ENV must be development, test, or production.'
+    )
+IS_PRODUCTION = DJANGO_ENV == 'production'
+DEBUG = os.environ.get('DJANGO_DEBUG', 'false').strip().lower() in {'1', 'true', 'yes'}
+if IS_PRODUCTION and DEBUG:
+    raise ImproperlyConfigured('DJANGO_DEBUG must be disabled in production.')
+
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
 if not SECRET_KEY:
-    if not DEBUG:
-        raise ImproperlyConfigured('DJANGO_SECRET_KEY must be configured when DEBUG is disabled.')
+    if IS_PRODUCTION:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY must be configured in production.')
     SECRET_KEY = secrets.token_urlsafe(50)
 
 ALLOWED_HOSTS = [
@@ -35,17 +44,17 @@ ALLOWED_HOSTS = [
     for host in os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',')
     if host.strip()
 ]
-if DEBUG and not ALLOWED_HOSTS:
+if not IS_PRODUCTION and not ALLOWED_HOSTS:
     ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]']
-elif not DEBUG and not ALLOWED_HOSTS:
-    raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS must be configured when DEBUG is disabled.')
+elif IS_PRODUCTION and not ALLOWED_HOSTS:
+    raise ImproperlyConfigured('DJANGO_ALLOWED_HOSTS must be configured in production.')
 
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.environ.get('DJANGO_CORS_ALLOWED_ORIGINS', '').split(',')
     if origin.strip()
 ]
-if DEBUG and not CORS_ALLOWED_ORIGINS:
+if not IS_PRODUCTION and not CORS_ALLOWED_ORIGINS:
     CORS_ALLOWED_ORIGINS = [
         'http://localhost:5173',
         'http://127.0.0.1:5173',
@@ -58,15 +67,40 @@ CSRF_TRUSTED_ORIGINS = [
     for origin in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',')
     if origin.strip()
 ]
-if DEBUG and not CSRF_TRUSTED_ORIGINS:
+if not IS_PRODUCTION and not CSRF_TRUSTED_ORIGINS:
     CSRF_TRUSTED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
 
-SECURE_SSL_REDIRECT = not DEBUG
-SECURE_HSTS_SECONDS = int(
-    os.environ.get('DJANGO_HSTS_SECONDS', '31536000' if not DEBUG else '0')
+SECURE_SSL_REDIRECT = (
+    os.environ.get('DJANGO_SECURE_SSL_REDIRECT', 'true' if IS_PRODUCTION else 'false')
+    .strip()
+    .lower()
+    in {'1', 'true', 'yes'}
 )
-SESSION_COOKIE_SECURE = not DEBUG
-CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = int(
+    os.environ.get('DJANGO_HSTS_SECONDS', '31536000' if IS_PRODUCTION else '0')
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = (
+    os.environ.get('DJANGO_HSTS_INCLUDE_SUBDOMAINS', 'false').strip().lower()
+    in {'1', 'true', 'yes'}
+)
+SECURE_HSTS_PRELOAD = (
+    os.environ.get('DJANGO_HSTS_PRELOAD', 'false').strip().lower()
+    in {'1', 'true', 'yes'}
+)
+SESSION_COOKIE_SECURE = IS_PRODUCTION
+CSRF_COOKIE_SECURE = IS_PRODUCTION
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+
+MAX_IMAGE_UPLOAD_SIZE = 5 * 1024 * 1024
+MAX_REQUEST_UPLOAD_SIZE = 10 * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_REQUEST_UPLOAD_SIZE
+DATA_UPLOAD_MAX_NUMBER_FILES = 3
+FILE_UPLOAD_HANDLERS = [
+    'portal.uploads.LimitedUploadSizeHandler',
+    'django.core.files.uploadhandler.MemoryFileUploadHandler',
+    'django.core.files.uploadhandler.TemporaryFileUploadHandler',
+]
 
 
 # Application definition
@@ -78,6 +112,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'rest_framework',
     'portal'
 ]
 

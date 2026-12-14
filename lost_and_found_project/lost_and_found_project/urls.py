@@ -15,10 +15,22 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 from django.contrib import admin
+from django.contrib.admin.views.decorators import staff_member_required
 from django.urls import include, path, re_path
 from django.conf import settings
 from django.views.static import serve
 from portal import views
+from portal.student_api_views import claim_slip
+
+
+@staff_member_required
+def serve_staff_media(request, path, folder):
+    return serve(
+        request,
+        path,
+        document_root=settings.MEDIA_ROOT / folder,
+    )
+
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -26,19 +38,20 @@ urlpatterns = [
     path('items/add/', views.add_item, name='add_item'),
     path('items/<int:item_id>/', views.item_detail, name='item_detail'),
     path('items/<int:item_id>/process/', views.process_claim, name='process_claim'),
+    path('claims/<int:claim_id>/slip/', claim_slip, name='claim_slip'),
     path('api/', include('portal.api_urls')),
 ]
 
-if settings.DEBUG:
+if not settings.IS_PRODUCTION:
     urlpatterns += [
         re_path(
             r'^media/finder_photos/(?P<path>.*)$',
-            serve,
-            {'document_root': settings.MEDIA_ROOT / 'finder_photos'},
+            serve_staff_media,
+            {'folder': 'finder_photos'},
         ),
         re_path(
             r'^media/claimant_photos/(?P<path>.*)$',
-            serve,
-            {'document_root': settings.MEDIA_ROOT / 'claimant_photos'},
+            serve_staff_media,
+            {'folder': 'claimant_photos'},
         ),
     ]

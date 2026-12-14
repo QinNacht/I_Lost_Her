@@ -6,6 +6,7 @@ import type {
   Item,
   ItemsResponse,
   NotificationsResponse,
+  StudentVerificationStatus,
   User,
 } from '../types';
 
@@ -89,14 +90,17 @@ export async function registerUser(payload: {
   email: string;
   first_name: string;
   last_name: string;
+  student_id: string;
+  department: string;
+  year_section: string;
   password: string;
   confirm_password: string;
-}): Promise<User> {
-  const res = await api.post<{ user: User; csrfToken: string }>('/api/auth/register/', payload);
-  if (res.data.csrfToken) {
-    setCsrfToken(res.data.csrfToken);
-  }
-  return res.data.user;
+}): Promise<{ verification_status: StudentVerificationStatus; message: string }> {
+  const res = await api.post<{ verification_status: StudentVerificationStatus; message: string }>(
+    '/api/auth/register/',
+    payload,
+  );
+  return res.data;
 }
 
 export async function logoutUser(): Promise<void> {
@@ -145,6 +149,7 @@ export async function updateUserAccount(
     is_staff?: boolean;
     is_active?: boolean;
     password?: string;
+    verification_status?: StudentVerificationStatus;
   },
 ): Promise<{ user: User; message: string }> {
   const res = await api.patch<{ user: User; message: string }>(`/api/users/${userId}/`, payload);

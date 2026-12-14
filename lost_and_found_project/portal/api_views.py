@@ -6,9 +6,8 @@ import json
 
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.models import User
-from django.contrib.auth.password_validation import validate_password
-from django.core.exceptions import ValidationError
-from django.db.models import Count, Q
+from django.db import transaction
+from django.db.models import Q
 from django.http import JsonResponse, QueryDict
 from django.http.multipartparser import MultiPartParser
 from django.middleware.csrf import get_token
@@ -17,8 +16,21 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from .forms import ClaimProcessingForm, ItemIntakeForm
-from .models import Item
+from .claim_services import claim_form_initial, save_staff_claim
+from .models import Claim, Item, StudentProfile
+from .serializers import (
+    AdminUserCreateSerializer,
+    AdminUserUpdateSerializer,
+    AnalyticsResponseSerializer,
+    APIUserSerializer,
+    ClaimProcessingSerializer,
+    ItemIntakeSerializer,
+    ItemSerializer,
+    LoginSerializer,
+    ProfileUpdateSerializer,
+    StaffNotificationSerializer,
+    StudentRegistrationSerializer,
+)
 
 
 def _json_error(detail, status=400, errors=None):
@@ -26,13 +38,6 @@ def _json_error(detail, status=400, errors=None):
     if errors:
         payload['errors'] = errors
     return JsonResponse(payload, status=status)
-
-
-def _form_errors_to_dict(form):
-    return {
-        field: [str(err) for err in msgs]
-        for field, msgs in form.errors.items()
-    }
 
 
 def _parse_json_body(request):
@@ -71,14 +76,6 @@ def _parse_multipart_or_json(request):
     return QueryDict(request.body), {}, None
 
 
-def _to_bool(value, default=False):
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
-
-
 def _require_auth(view_func):
     @wraps(view_func)
     def wrapped(request, *args, **kwargs):
@@ -102,54 +99,11 @@ def _require_staff(view_func):
 
 
 def _serialize_user(user):
-    full_name = f'{user.first_name} {user.last_name}'.strip()
-    return {
-        'id': user.pk,
-        'username': user.username,
-        'email': user.email,
-        'first_name': user.first_name,
-        'last_name': user.last_name,
-        'full_name': full_name or user.username,
-        'is_staff': user.is_staff,
-        'is_superuser': user.is_superuser,
-        'is_active': user.is_active,
-        'role': 'Administrator' if user.is_superuser else ('Staff' if user.is_staff else 'Member'),
-        'date_joined': user.date_joined.isoformat() if user.date_joined else None,
-        'last_login': user.last_login.isoformat() if user.last_login else None,
-    }
-
-
-def _file_url(field, request):
-    if not field:
-        return None
-    try:
-        return request.build_absolute_uri(field.url)
-    except ValueError:
-        return None
+    return APIUserSerializer(user).data
 
 
 def _serialize_item(item, request):
-    return {
-        'id': item.pk,
-        'finder_name': item.finder_name,
-        'department': item.department,
-        'year_section': item.year_section,
-        'item_name': item.item_name,
-        'item_description': item.item_description,
-        'location_found': item.location_found,
-        'date_received': item.date_received.isoformat() if item.date_received else None,
-        'consent_given': item.consent_given,
-        'finder_photo': _file_url(item.finder_photo, request),
-        'status': item.status,
-        'claimant_name': item.claimant_name or '',
-        'claimant_id_number': item.claimant_id_number or '',
-        'claimant_year_section': item.claimant_year_section or '',
-        'claimant_department': item.claimant_department or '',
-        'claimant_photo': _file_url(item.claimant_photo, request),
-        'claimant_description': item.claimant_description or '',
-        'ownership_verified': item.ownership_verified,
-        'date_claimed': item.date_claimed.isoformat() if item.date_claimed else None,
-    }
+    return ItemSerializer(item, context={'request': request}).data
 
 
 @require_GET
@@ -164,20 +118,33 @@ def api_login(request):
     if data is None:
         return _json_error('Invalid JSON payload.', status=400)
 
-    username = str(data.get('username', '')).strip()
-    password = str(data.get('password', ''))
-    if not username or not password:
+    serializer = LoginSerializer(data=data)
+    if not serializer.is_valid():
         return _json_error(
             'Username and password are required.',
             status=400,
-            errors={
-                **({'username': ['Username is required.']} if not username else {}),
-                **({'password': ['Password is required.']} if not password else {}),
-            },
+            errors=serializer.errors,
         )
+    username = serializer.validated_data['username'].strip()
+    password = serializer.validated_data['password']
 
     user = authenticate(request, username=username, password=password)
     if user is None:
+        candidate = User.objects.filter(username__iexact=username).first()
+        if candidate and candidate.check_password(password) and not candidate.is_active:
+            try:
+                student_profile = candidate.student_profile
+            except StudentProfile.DoesNotExist:
+                student_profile = None
+            if student_profile:
+                status_messages = {
+                    'pending': 'Your account is awaiting OSAS verification.',
+                    'rejected': 'Your student account was not verified. Please contact OSAS.',
+                    'suspended': 'Your student account is suspended. Please contact OSAS.',
+                }
+                message = status_messages.get(student_profile.verification_status)
+                if message:
+                    return _json_error(message, status=403)
         return _json_error('Invalid username or password.', status=401)
     if not user.is_active:
         return _json_error('This account has been deactivated.', status=403)
@@ -196,55 +163,22 @@ def api_register(request):
     if data is None:
         return _json_error('Invalid JSON payload.', status=400)
 
-    username = str(data.get('username', '')).strip()
-    email = str(data.get('email', '')).strip()
-    first_name = str(data.get('first_name', '')).strip()
-    last_name = str(data.get('last_name', '')).strip()
-    password = str(data.get('password', ''))
-    confirm_password = str(data.get('confirm_password', ''))
-
-    errors = {}
-    if not username:
-        errors['username'] = ['Username is required.']
-    elif User.objects.filter(username__iexact=username).exists():
-        errors['username'] = ['A user with this username already exists.']
-
-    if email and User.objects.filter(email__iexact=email).exists():
-        errors['email'] = ['A user with this email already exists.']
-
-    if not password:
-        errors['password'] = ['Password is required.']
-    elif confirm_password and password != confirm_password:
-        errors['confirm_password'] = ['Passwords do not match.']
-
-    if not errors:
-        candidate = User(
-            username=username,
-            email=email,
-            first_name=first_name,
-            last_name=last_name,
+    serializer = StudentRegistrationSerializer(data=data)
+    if not serializer.is_valid():
+        return _json_error(
+            'Registration validation failed.',
+            status=400,
+            errors=serializer.errors,
         )
-        try:
-            validate_password(password, user=candidate)
-        except ValidationError as exc:
-            errors['password'] = list(exc.messages)
 
-    if errors:
-        return _json_error('Registration validation failed.', status=400, errors=errors)
+    with transaction.atomic():
+        user = serializer.save()
+    profile = user.student_profile
 
-    user = User.objects.create_user(
-        username=username,
-        email=email,
-        first_name=first_name,
-        last_name=last_name,
-        password=password,
-    )
-    login(request, user)
     return JsonResponse(
         {
-            'user': _serialize_user(user),
-            'csrfToken': get_token(request),
-            'message': 'Account created successfully.',
+            'verification_status': profile.verification_status,
+            'message': 'Registration submitted. OSAS must verify your student details before you can sign in.',
         },
         status=201,
     )
@@ -270,37 +204,22 @@ def api_me(request):
     if data is None:
         return _json_error('Invalid JSON payload.', status=400)
 
-    errors = {}
-    if 'email' in data:
-        email = str(data.get('email', '')).strip()
-        if email and User.objects.filter(email__iexact=email).exclude(pk=user.pk).exists():
-            errors['email'] = ['This email address is already in use.']
-        else:
-            user.email = email
+    serializer = ProfileUpdateSerializer(
+        user,
+        data=data,
+        partial=True,
+        context={'request': request},
+    )
+    if not serializer.is_valid():
+        return _json_error(
+            'Profile update failed.',
+            status=400,
+            errors=serializer.errors,
+        )
 
-    if 'first_name' in data:
-        user.first_name = str(data.get('first_name', '')).strip()
-    if 'last_name' in data:
-        user.last_name = str(data.get('last_name', '')).strip()
-
-    new_password = data.get('new_password')
-    if new_password:
-        current_password = str(data.get('current_password', ''))
-        if not current_password or not user.check_password(current_password):
-            errors['current_password'] = ['Current password is incorrect.']
-        else:
-            try:
-                validate_password(str(new_password), user=user)
-            except ValidationError as exc:
-                errors['new_password'] = list(exc.messages)
-
-    if errors:
-        return _json_error('Profile update failed.', status=400, errors=errors)
-
-    if new_password:
-        user.set_password(str(new_password))
-    user.save()
-    if new_password:
+    password_changed = bool(serializer.validated_data.get('new_password'))
+    user = serializer.save()
+    if password_changed:
         update_session_auth_hash(request, user)
 
     return JsonResponse({
@@ -314,13 +233,18 @@ def api_me(request):
 def api_users(request):
     if request.method == 'GET':
         search = request.GET.get('q', '').strip()
-        users = User.objects.all().order_by('-is_superuser', '-is_staff', 'username')
+        users = User.objects.select_related('student_profile').order_by(
+            '-is_superuser',
+            '-is_staff',
+            'username',
+        )
         if search:
             users = users.filter(
                 Q(username__icontains=search)
                 | Q(email__icontains=search)
                 | Q(first_name__icontains=search)
                 | Q(last_name__icontains=search)
+                | Q(student_profile__student_id__icontains=search)
             )
         return JsonResponse({'users': [_serialize_user(u) for u in users]})
 
@@ -328,44 +252,15 @@ def api_users(request):
     if data is None:
         return _json_error('Invalid JSON payload.', status=400)
 
-    username = str(data.get('username', '')).strip()
-    email = str(data.get('email', '')).strip()
-    first_name = str(data.get('first_name', '')).strip()
-    last_name = str(data.get('last_name', '')).strip()
-    password = str(data.get('password', ''))
-    is_staff = _to_bool(data.get('is_staff'), default=False)
-    is_active = _to_bool(data.get('is_active'), default=True)
+    serializer = AdminUserCreateSerializer(data=data)
+    if not serializer.is_valid():
+        return _json_error(
+            'Unable to create user.',
+            status=400,
+            errors=serializer.errors,
+        )
 
-    errors = {}
-    if not username:
-        errors['username'] = ['Username is required.']
-    elif User.objects.filter(username__iexact=username).exists():
-        errors['username'] = ['A user with this username already exists.']
-
-    if email and User.objects.filter(email__iexact=email).exists():
-        errors['email'] = ['A user with this email already exists.']
-
-    if not password:
-        errors['password'] = ['Password is required.']
-    else:
-        candidate = User(username=username, email=email, first_name=first_name, last_name=last_name)
-        try:
-            validate_password(password, user=candidate)
-        except ValidationError as exc:
-            errors['password'] = list(exc.messages)
-
-    if errors:
-        return _json_error('Unable to create user.', status=400, errors=errors)
-
-    new_user = User.objects.create_user(
-        username=username,
-        email=email,
-        first_name=first_name,
-        last_name=last_name,
-        password=password,
-        is_staff=is_staff,
-        is_active=is_active,
-    )
+    new_user = serializer.save()
     return JsonResponse(
         {'user': _serialize_user(new_user), 'message': 'User created successfully.'},
         status=201,
@@ -392,47 +287,22 @@ def api_user_detail(request, user_id):
     if target.is_superuser and not request.user.is_superuser:
         return _json_error('Only superusers can modify an administrator account.', status=403)
 
-    errors = {}
-    if 'email' in data:
-        email = str(data.get('email', '')).strip()
-        if email and User.objects.filter(email__iexact=email).exclude(pk=target.pk).exists():
-            errors['email'] = ['This email address is already in use.']
-        else:
-            target.email = email
+    serializer = AdminUserUpdateSerializer(
+        target,
+        data=data,
+        partial=True,
+        context={'request': request},
+    )
+    if not serializer.is_valid():
+        return _json_error(
+            'Unable to update user.',
+            status=400,
+            errors=serializer.errors,
+        )
 
-    if 'first_name' in data:
-        target.first_name = str(data.get('first_name', '')).strip()
-    if 'last_name' in data:
-        target.last_name = str(data.get('last_name', '')).strip()
-
-    if 'is_staff' in data:
-        new_staff = _to_bool(data.get('is_staff'), default=target.is_staff)
-        if target.pk == request.user.pk and not new_staff and not target.is_superuser:
-            errors['is_staff'] = ['You cannot remove your own staff privileges.']
-        else:
-            target.is_staff = new_staff
-
-    if 'is_active' in data:
-        new_active = _to_bool(data.get('is_active'), default=target.is_active)
-        if target.pk == request.user.pk and not new_active:
-            errors['is_active'] = ['You cannot deactivate your own account.']
-        else:
-            target.is_active = new_active
-
-    password = data.get('password')
-    if password:
-        try:
-            validate_password(str(password), user=target)
-        except ValidationError as exc:
-            errors['password'] = list(exc.messages)
-
-    if errors:
-        return _json_error('Unable to update user.', status=400, errors=errors)
-
-    if password:
-        target.set_password(str(password))
-    target.save()
-    if target.pk == request.user.pk and password:
+    password_changed = bool(serializer.validated_data.get('password'))
+    target = serializer.save()
+    if target.pk == request.user.pk and password_changed:
         update_session_auth_hash(request, target)
 
     return JsonResponse({
@@ -441,11 +311,11 @@ def api_user_detail(request, user_id):
     })
 
 
-@_require_auth
+@_require_staff
 @require_http_methods(['GET', 'POST'])
 def api_items(request):
     if request.method == 'GET':
-        all_items = Item.objects.all()
+        all_items = Item.objects.prefetch_related('claims')
         items = all_items
 
         status = request.GET.get('status', '').strip()
@@ -455,7 +325,7 @@ def api_items(request):
         search = request.GET.get('q', '').strip()
 
         if status:
-            items = items.filter(status=status)
+            items = items.with_status(status)
         if department:
             items = items.filter(department__iexact=department)
         if location:
@@ -465,11 +335,11 @@ def api_items(request):
                 Q(item_name__icontains=search)
                 | Q(item_description__icontains=search)
                 | Q(finder_name__icontains=search)
-                | Q(claimant_name__icontains=search)
-                | Q(claimant_id_number__icontains=search)
+                | Q(claims__claimant_name__icontains=search)
+                | Q(claims__claimant_id_number__icontains=search)
                 | Q(location_found__icontains=search)
                 | Q(department__icontains=search)
-            )
+            ).distinct()
 
         sort_options = {
             'date_desc': '-date_received',
@@ -501,8 +371,8 @@ def api_items(request):
         )
 
         total_count = all_items.count()
-        claimed_count = all_items.filter(status='Claimed').count()
-        unclaimed_count = total_count - claimed_count
+        claimed_count = all_items.with_status('Claimed').count()
+        unclaimed_count = all_items.with_status('Unclaimed').count()
 
         return JsonResponse({
             'items': [_serialize_item(item, request) for item in items],
@@ -524,9 +394,10 @@ def api_items(request):
     if not form_data.get('date_received'):
         form_data['date_received'] = timezone.localdate().isoformat()
 
-    form = ItemIntakeForm(form_data, files)
-    if form.is_valid():
-        item = form.save()
+    form_data.update(files)
+    serializer = ItemIntakeSerializer(data=form_data)
+    if serializer.is_valid():
+        item = serializer.save()
         return JsonResponse(
             {
                 'item': _serialize_item(item, request),
@@ -538,19 +409,25 @@ def api_items(request):
     return _json_error(
         'Please correct the highlighted fields.',
         status=400,
-        errors=_form_errors_to_dict(form),
+        errors=serializer.errors,
     )
 
 
-@_require_auth
+@_require_staff
 @require_http_methods(['GET', 'PATCH', 'DELETE'])
 def api_item_detail(request, item_id):
-    item = get_object_or_404(Item, pk=item_id)
+    item = get_object_or_404(Item.objects.prefetch_related('claims'), pk=item_id)
 
     if request.method == 'GET':
         return JsonResponse({'item': _serialize_item(item, request)})
 
     if request.method == 'DELETE':
+        if Claim.objects.filter(item=item, student__isnull=False).exists():
+            return _json_error(
+                'Items with student claim records cannot be deleted.',
+                status=409,
+            )
+        Claim.objects.filter(item=item, student__isnull=True).delete()
         item.delete()
         return JsonResponse({'detail': 'Item deleted successfully.'})
 
@@ -558,27 +435,11 @@ def api_item_detail(request, item_id):
     if parse_error:
         return _json_error(parse_error, status=400)
 
-    merged_data = {
-        'finder_name': item.finder_name,
-        'department': item.department,
-        'year_section': item.year_section,
-        'item_name': item.item_name,
-        'item_description': item.item_description,
-        'location_found': item.location_found,
-        'date_received': item.date_received.isoformat() if item.date_received else timezone.localdate().isoformat(),
-        'consent_given': item.consent_given,
-    }
-    for key in merged_data:
-        if key in data:
-            merged_data[key] = _to_bool(data.get(key)) if key == 'consent_given' else data.get(key)
-
-    clear_photo = _to_bool(data.get('clear_finder_photo'), default=False)
-    form = ItemIntakeForm(merged_data, files, instance=item)
-    if form.is_valid():
-        updated = form.save(commit=False)
-        if clear_photo and 'finder_photo' not in files:
-            updated.finder_photo = None
-        updated.save()
+    data = data.copy()
+    data.update(files)
+    serializer = ItemIntakeSerializer(item, data=data, partial=True)
+    if serializer.is_valid():
+        updated = serializer.save()
         return JsonResponse({
             'item': _serialize_item(updated, request),
             'message': 'Item record updated successfully.',
@@ -587,55 +448,49 @@ def api_item_detail(request, item_id):
     return _json_error(
         'Please correct the highlighted fields.',
         status=400,
-        errors=_form_errors_to_dict(form),
+        errors=serializer.errors,
     )
 
 
-@_require_auth
+@_require_staff
 @require_POST
 def api_process_claim(request, item_id):
-    item = get_object_or_404(Item, pk=item_id)
+    item = get_object_or_404(Item.objects.prefetch_related('claims'), pk=item_id)
     data, files, parse_error = _parse_multipart_or_json(request)
     if parse_error:
         return _json_error(parse_error, status=400)
 
-    form_data = {
-        'claimant_name': item.claimant_name or '',
-        'claimant_id_number': item.claimant_id_number or '',
-        'claimant_year_section': item.claimant_year_section or '',
-        'claimant_department': item.claimant_department or '',
-        'claimant_description': item.claimant_description or '',
-        'status': item.status,
-        'ownership_verified': item.ownership_verified,
-    }
-    for key in form_data:
-        if key in data:
-            form_data[key] = _to_bool(data.get(key)) if key == 'ownership_verified' else data.get(key)
-
-    clear_photo = _to_bool(data.get('clear_claimant_photo'), default=False)
-    form = ClaimProcessingForm(form_data, files, instance=item)
-    if form.is_valid():
-        updated = form.save(commit=False)
-        if clear_photo and 'claimant_photo' not in files:
-            updated.claimant_photo = None
-        updated.date_claimed = timezone.localdate() if updated.status == 'Claimed' else None
-        updated.save()
+    data = data.copy()
+    data.update(files)
+    serializer = ClaimProcessingSerializer(
+        data=data,
+        context={'item': item},
+        partial=True,
+    )
+    if serializer.is_valid():
+        form_data = claim_form_initial(item)
+        form_data.update(serializer.validated_data)
+        if form_data.pop('clear_claimant_photo', False):
+            form_data['claimant_photo'] = False
+        save_staff_claim(item, form_data, request.user)
         return JsonResponse({
-            'item': _serialize_item(updated, request),
+            'item': _serialize_item(item, request),
             'message': 'Claim record updated.',
         })
 
     return _json_error(
         'Claim verification failed.',
         status=400,
-        errors=_form_errors_to_dict(form),
+        errors=serializer.errors,
     )
 
 
-@_require_auth
+@_require_staff
 @require_GET
 def api_analytics(request):
-    items = list(Item.objects.all().order_by('-date_received', '-pk'))
+    items = list(
+        Item.objects.prefetch_related('claims').order_by('-date_received', '-pk')
+    )
     total = len(items)
     claimed_items = [item for item in items if item.status == 'Claimed']
     unclaimed_items = [item for item in items if item.status == 'Unclaimed']
@@ -695,9 +550,7 @@ def api_analytics(request):
     by_location = sorted(loc_stats.values(), key=lambda row: (-row['total'], row['location']))
     monthly_trend = sorted(monthly_stats.values(), key=lambda row: row['month'])
 
-    recent_activity = [_serialize_item(item, request) for item in items[:8]]
-
-    return JsonResponse({
+    payload = {
         'summary': {
             'total_items': total,
             'unclaimed_items': unclaimed_count,
@@ -711,17 +564,23 @@ def api_analytics(request):
         'by_department': by_department,
         'by_location': by_location,
         'monthly_trend': monthly_trend,
-        'recent_activity': recent_activity,
-    })
+        'recent_activity': items[:8],
+    }
+    return JsonResponse(
+        AnalyticsResponseSerializer(
+            payload,
+            context={'request': request},
+        ).data
+    )
 
 
-@_require_auth
+@_require_staff
 @require_GET
 def api_notifications(request):
     today = timezone.localdate()
     stale_cutoff = today - timedelta(days=7)
 
-    items = Item.objects.all().order_by('-date_received', '-pk')
+    items = Item.objects.prefetch_related('claims').order_by('-date_received', '-pk')
     notifications = []
 
     for item in items:
@@ -760,6 +619,9 @@ def api_notifications(request):
             })
 
     return JsonResponse({
-        'notifications': notifications[:25],
+        'notifications': StaffNotificationSerializer(
+            notifications[:25],
+            many=True,
+        ).data,
         'unread_count': sum(1 for n in notifications if n['type'] in {'overdue', 'intake'}),
     })

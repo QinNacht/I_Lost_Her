@@ -11,7 +11,13 @@ export interface User {
   role: 'Administrator' | 'Staff' | 'Member';
   date_joined: string | null;
   last_login: string | null;
+  student_id: string | null;
+  department: string | null;
+  year_section: string | null;
+  verification_status: StudentVerificationStatus | null;
 }
+
+export type StudentVerificationStatus = 'pending' | 'active' | 'rejected' | 'suspended';
 
 export type ItemStatus = 'Unclaimed' | 'Claimed';
 

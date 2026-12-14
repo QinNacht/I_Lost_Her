@@ -28,7 +28,7 @@ export function App() {
 
               <Route
                 element={
-                  <ProtectedRoute>
+                  <ProtectedRoute requireStaff>
                     <Layout />
                   </ProtectedRoute>
                 }
@@ -41,14 +41,7 @@ export function App() {
                 <Route path="notifications" element={<NotificationsPage />} />
                 <Route path="profile" element={<ProfilePage />} />
                 <Route path="settings" element={<SettingsPage />} />
-                <Route
-                  path="users"
-                  element={
-                    <ProtectedRoute requireStaff>
-                      <UsersPage />
-                    </ProtectedRoute>
-                  }
-                />
+                <Route path="users" element={<UsersPage />} />
               </Route>
 
               <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,11 +1,14 @@
+from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
 
-from .models import Item
+from .models import Claim, Item
 
 
 class DashboardSortingTests(TestCase):
     def setUp(self):
+        staff_user = User.objects.create_user(username='dashboard-staff', is_staff=True)
+        self.client.force_login(staff_user)
         self.wallet = Item.objects.create(
             finder_name='Juan Dela Cruz',
             department='BSIT',
@@ -50,6 +53,10 @@ class DashboardSortingTests(TestCase):
 
 
 class ItemIntakePageTests(TestCase):
+    def setUp(self):
+        staff_user = User.objects.create_user(username='intake-staff', is_staff=True)
+        self.client.force_login(staff_user)
+
     def test_intake_form_renders_wireframe_fields_and_preview(self):
         response = self.client.get(reverse('add_item'))
 
@@ -85,6 +92,8 @@ class ItemIntakePageTests(TestCase):
 
 class ClaimProcessingTests(TestCase):
     def setUp(self):
+        staff_user = User.objects.create_user(username='claims-staff', is_staff=True)
+        self.client.force_login(staff_user)
         self.item = Item.objects.create(
             finder_name='Finder Example',
             department='BSIT',
@@ -144,3 +153,36 @@ class ClaimProcessingTests(TestCase):
         self.assertEqual(self.item.claimant_description, 'Silver keychain with a blue tag')
         self.assertTrue(self.item.ownership_verified)
         self.assertIsNotNone(self.item.date_claimed)
+
+
+class NormalizedClaimModelTests(TestCase):
+    def setUp(self):
+        self.item = Item.objects.create(
+            finder_name='Finder',
+            department='BSIT',
+            year_section='1-A',
+            item_name='Claimed item',
+            item_description='A test item',
+            location_found='Library',
+        )
+
+    def test_item_status_and_compatibility_fields_come_from_latest_claim(self):
+        Claim.objects.create(
+            item=self.item,
+            status='approved',
+            claimant_name='Ava Santos',
+            claimant_id_number='2026-001',
+            ownership_verified=True,
+        )
+
+        self.assertEqual(self.item.status, 'Claimed')
+        self.assertEqual(self.item.claimant_id_number, '2026-001')
+        self.assertEqual(Item.objects.with_status('Claimed').get(), self.item)
+
+        Claim.objects.create(item=self.item, status='reversed')
+
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.status, 'Unclaimed')
+        self.assertEqual(self.item.latest_claim.status, 'reversed')
+        self.assertEqual(Item.objects.with_status('Unclaimed').get(), self.item)
+        self.assertNotIn('status', {field.name for field in Item._meta.fields})

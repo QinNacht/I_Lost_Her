@@ -1,7 +1,29 @@
 # Node
 node_modules/
-build/
+frontend/dist/
+frontend/tsconfig.tsbuildinfo
 
 # IDE
 .vscode/
 .idea/
+
+# Python
+venv/
+**/venv/
+__pycache__/
+*.py[cod]
+
+# Local configuration and data
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.sqlite3
+*.sqlite3-journal
+*.db
+lost_and_found_project/media/
+lost_and_found_project/finder_photos/
+lost_and_found_project/claimant_photos/
+lost_and_found_project/staticfiles/

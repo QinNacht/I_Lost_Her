@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Lost Item Claim Slip</title>
+    <style>
+      body {
+        color: #172033;
+        font: 16px Arial, sans-serif;
+        margin: 0 auto;
+        max-width: 720px;
+        padding: 32px;
+      }
+
+      h1 {
+        color: #0455e2;
+        font-size: 24px;
+        text-align: center;
+      }
+
+      dl {
+        display: grid;
+        gap: 12px 20px;
+        grid-template-columns: 160px 1fr;
+      }
+
+      dt {
+        font-weight: 700;
+      }
+
+      .signature {
+        border-bottom: 1px solid #172033;
+        height: 110px;
+        margin-top: 24px;
+        width: 320px;
+      }
+
+      .signature img {
+        height: 100%;
+        max-width: 100%;
+        object-fit: contain;
+      }
+
+      .signature-label {
+        margin-top: 6px;
+      }
+
+      .no-print {
+        margin-top: 28px;
+      }
+
+      @media print {
+        body {
+          padding: 0;
+        }
+
+        .no-print {
+          display: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>OSAS Lost Item Claim Slip</h1>
+    <dl>
+      <dt>Item</dt>
+      <dd>{{ claim.item.item_name }}</dd>
+      <dt>Student name</dt>
+      <dd>{{ student_name }}</dd>
+      <dt>Year and section</dt>
+      <dd>{{ year_section }}</dd>
+      <dt>Date claimed</dt>
+      <dd>{{ claim.date_claimed|date:"F j, Y" }}</dd>
+    </dl>
+    <div class="signature">
+      <img src="{{ signature_data_uri }}" alt="Student e-signature">
+    </div>
+    <p class="signature-label">Student e-signature</p>
+    <button class="no-print" type="button" onclick="window.print()">Print claim slip</button>
+  </body>
+</html>

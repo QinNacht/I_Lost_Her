@@ -11,7 +11,7 @@ import {
   fetchUsers,
   updateUserAccount,
 } from '../services/api';
-import type { FieldErrors, User } from '../types';
+import type { FieldErrors, StudentVerificationStatus, User } from '../types';
 
 export function UsersPage() {
   const { user: currentUser } = useAuth();
@@ -31,6 +31,7 @@ export function UsersPage() {
     password: '',
     is_staff: false,
     is_active: true,
+    verification_status: 'pending' as StudentVerificationStatus,
   });
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -65,6 +66,7 @@ export function UsersPage() {
       password: '',
       is_staff: false,
       is_active: true,
+      verification_status: 'pending',
     });
     setFieldErrors({});
     setModalOpen(true);
@@ -80,6 +82,7 @@ export function UsersPage() {
       password: '',
       is_staff: target.is_staff,
       is_active: target.is_active,
+      verification_status: target.verification_status || 'pending',
     });
     setFieldErrors({});
     setModalOpen(true);
@@ -97,7 +100,9 @@ export function UsersPage() {
           first_name: form.first_name.trim(),
           last_name: form.last_name.trim(),
           is_staff: form.is_staff,
-          is_active: form.is_active,
+          ...(editingUser.student_id
+            ? { verification_status: form.verification_status }
+            : { is_active: form.is_active }),
           ...(form.password ? { password: form.password } : {}),
         });
         showToast(res.message, 'success');
@@ -203,6 +208,11 @@ export function UsersPage() {
                         )}
                       </p>
                       <p className="text-xs text-slate-500">@{u.username}</p>
+                      {u.student_id && (
+                        <p className="text-xs text-slate-500">
+                          Student ID: {u.student_id} · {u.department} {u.year_section}
+                        </p>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-slate-600">{u.email || '—'}</td>
                     <td className="px-5 py-3">
@@ -222,12 +232,21 @@ export function UsersPage() {
                     <td className="px-5 py-3">
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                          u.is_active
+                          u.verification_status === 'active' || (!u.student_id && u.is_active)
                             ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-red-100 text-red-700'
+                            : u.verification_status === 'pending'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-red-100 text-red-700'
                         }`}
                       >
-                        {u.is_active ? 'Active' : 'Inactive'}
+                        {u.student_id
+                          ? u.verification_status
+                            ? u.verification_status.charAt(0).toUpperCase() +
+                              u.verification_status.slice(1)
+                            : 'Pending'
+                          : u.is_active
+                            ? 'Active'
+                            : 'Inactive'}
                       </span>
                     </td>
                     <td className="px-5 py-3 text-right">
@@ -337,6 +356,30 @@ export function UsersPage() {
                 ))}
               </div>
 
+              {editingUser?.student_id && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Student account status
+                  </label>
+                  <select
+                    value={form.verification_status}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        verification_status: e.target.value as StudentVerificationStatus,
+                      }))
+                    }
+                    disabled={editingUser.id === currentUser?.id}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                  >
+                    <option value="pending">Pending verification</option>
+                    <option value="active">Active</option>
+                    <option value="rejected">Rejected</option>
+                    <option value="suspended">Suspended</option>
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   {editingUser ? 'Reset Password (optional)' : 'Password *'}
@@ -365,15 +408,17 @@ export function UsersPage() {
                   OSAS Staff privileges
                 </label>
 
-                <label className="flex items-center gap-2 text-sm text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={form.is_active}
-                    onChange={(e) => setForm((p) => ({ ...p, is_active: e.target.checked }))}
-                    className="h-4 w-4 rounded border-slate-300 text-[#0455e2]"
-                  />
-                  Account active
-                </label>
+                {!editingUser?.student_id && (
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={form.is_active}
+                      onChange={(e) => setForm((p) => ({ ...p, is_active: e.target.checked }))}
+                      className="h-4 w-4 rounded border-slate-300 text-[#0455e2]"
+                    />
+                    Account active
+                  </label>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 border-t border-slate-100 pt-4">

@@ -6,7 +6,7 @@ import {
   logoutUser,
   registerUser,
 } from '../services/api';
-import type { User } from '../types';
+import type { StudentVerificationStatus, User } from '../types';
 
 interface AuthContextValue {
   user: User | null;
@@ -17,9 +17,12 @@ interface AuthContextValue {
     email: string;
     first_name: string;
     last_name: string;
+    student_id: string;
+    department: string;
+    year_section: string;
     password: string;
     confirm_password: string;
-  }) => Promise<User>;
+  }) => Promise<{ verification_status: StudentVerificationStatus; message: string }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
@@ -59,12 +62,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       email: string;
       first_name: string;
       last_name: string;
+      student_id: string;
+      department: string;
+      year_section: string;
       password: string;
       confirm_password: string;
     }) => {
-      const created = await registerUser(payload);
-      setUser(created);
-      return created;
+      return registerUser(payload);
     },
     [],
   );

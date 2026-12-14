@@ -8,7 +8,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from PIL import Image
 
-from .models import Item
+from .models import Item, StudentProfile
 
 TEST_MEDIA_ROOT = tempfile.mkdtemp(prefix='osas_test_media_')
 
@@ -77,16 +77,82 @@ class ApiEndpointsTests(TestCase):
                 'email': 'student@osas.local',
                 'first_name': 'Ana',
                 'last_name': 'Reyes',
+                'student_id': '2026-099',
+                'department': 'BSIT',
+                'year_section': '2-A',
                 'password': 'StrongPassword123!',
                 'confirm_password': 'StrongPassword123!',
             }),
             content_type='application/json',
         )
         self.assertEqual(reg_res.status_code, 201)
-        self.assertEqual(reg_res.json()['user']['username'], 'newstudent')
+        self.assertEqual(reg_res.json()['verification_status'], 'pending')
+        self.assertIn('verify', reg_res.json()['message'].lower())
+        student = User.objects.get(username='newstudent')
+        student_profile = StudentProfile.objects.get(user=student)
+        self.assertFalse(student.is_active)
+        self.assertEqual(student_profile.student_id, '2026-099')
+        self.assertEqual(student_profile.verification_status, 'pending')
+
+        duplicate_student_id = self.client.post(
+            '/api/auth/register/',
+            data=json.dumps({
+                'username': 'anotherstudent',
+                'first_name': 'Alex',
+                'last_name': 'Santos',
+                'student_id': '2026-099',
+                'department': 'BSIT',
+                'year_section': '2-A',
+                'password': 'StrongPassword123!',
+                'confirm_password': 'StrongPassword123!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(duplicate_student_id.status_code, 400)
+        self.assertIn('student_id', duplicate_student_id.json()['errors'])
+
+        pending_login = self.client.post(
+            '/api/auth/login/',
+            data=json.dumps({
+                'username': 'newstudent',
+                'password': 'StrongPassword123!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(pending_login.status_code, 403)
+        self.assertIn('awaiting OSAS verification', pending_login.json()['detail'])
+
+        self.client.force_login(self.member_user)
+        unauthorized_review = self.client.patch(
+            f'/api/users/{student.pk}/',
+            data=json.dumps({'verification_status': 'active'}),
+            content_type='application/json',
+        )
+        self.assertEqual(unauthorized_review.status_code, 403)
+
+        self.client.force_login(self.staff_user)
+        review_res = self.client.patch(
+            f'/api/users/{student.pk}/',
+            data=json.dumps({'verification_status': 'active'}),
+            content_type='application/json',
+        )
+        self.assertEqual(review_res.status_code, 200)
+        self.assertEqual(review_res.json()['user']['student_id'], '2026-099')
+        self.assertEqual(review_res.json()['user']['verification_status'], 'active')
+
+        login_res = self.client.post(
+            '/api/auth/login/',
+            data=json.dumps({
+                'username': 'newstudent',
+                'password': 'StrongPassword123!',
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(login_res.status_code, 200)
 
         me_res = self.client.get('/api/auth/me/')
         self.assertEqual(me_res.status_code, 200)
+        self.assertEqual(me_res.json()['user']['student_id'], '2026-099')
 
         patch_res = self.client.patch(
             '/api/auth/me/',
@@ -187,3 +253,58 @@ class ApiEndpointsTests(TestCase):
         list_res = self.client.get('/api/users/')
         self.assertEqual(list_res.status_code, 200)
         self.assertGreaterEqual(len(list_res.json()['users']), 2)
+
+    def test_members_cannot_access_staff_inventory_routes(self):
+        self.client.force_login(self.member_user)
+        restricted_api_paths = (
+            '/api/items/',
+            f'/api/items/{self.item.pk}/',
+            '/api/analytics/',
+            '/api/notifications/',
+        )
+        for path in restricted_api_paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 403)
+
+        self.assertEqual(self.client.post('/api/items/', data={}).status_code, 403)
+        self.assertEqual(
+            self.client.patch(f'/api/items/{self.item.pk}/', data={}).status_code,
+            403,
+        )
+        self.assertEqual(self.client.delete(f'/api/items/{self.item.pk}/').status_code, 403)
+        self.assertEqual(
+            self.client.post(f'/api/items/{self.item.pk}/process-claim/', data={}).status_code,
+            403,
+        )
+
+        restricted_page_paths = (
+            '/',
+            '/items/add/',
+            f'/items/{self.item.pk}/',
+            f'/items/{self.item.pk}/process/',
+            '/media/finder_photos/private.jpg',
+        )
+        for path in restricted_page_paths:
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path).status_code, 302)
+
+    @override_settings(MAX_IMAGE_UPLOAD_SIZE=16, MAX_REQUEST_UPLOAD_SIZE=64)
+    def test_uploaded_files_are_limited_before_form_processing(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.post(
+            '/api/items/',
+            {
+                'finder_name': 'Alex Santos',
+                'department': 'BSA',
+                'year_section': '2-B',
+                'item_name': 'Umbrella',
+                'item_description': 'Blue umbrella',
+                'location_found': 'Library',
+                'finder_photo': SimpleUploadedFile(
+                    'oversized.png',
+                    b'x' * 32,
+                    content_type='image/png',
+                ),
+            },
+        )
+        self.assertEqual(response.status_code, 400)

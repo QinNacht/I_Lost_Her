@@ -25,7 +25,16 @@ export function ProtectedRoute({ children, requireStaff = false }: ProtectedRout
   }
 
   if (requireStaff && !user.is_staff && !user.is_superuser) {
-    return <Navigate to="/" replace />;
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f3f6fc] p-6">
+        <div className="max-w-md rounded-2xl border border-amber-200 bg-white p-8 text-center shadow-sm">
+          <h1 className="text-xl font-bold text-slate-900">OSAS staff access required</h1>
+          <p className="mt-2 text-sm text-slate-600">
+            This area is reserved for authorized OSAS staff.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return <>{children}</>;

@@ -16,6 +16,9 @@ export function RegisterPage() {
     email: '',
     first_name: '',
     last_name: '',
+    student_id: '',
+    department: '',
+    year_section: '',
     password: '',
     confirm_password: '',
   });
@@ -39,9 +42,9 @@ export function RegisterPage() {
 
     setSubmitting(true);
     try {
-      await register(form);
-      showToast('Account created successfully!', 'success');
-      navigate('/', { replace: true });
+      const result = await register(form);
+      showToast(result.message, 'success');
+      navigate('/login', { replace: true });
     } catch (err) {
       const parsed = extractApiError(err);
       setErrorMsg(parsed.message);
@@ -61,10 +64,14 @@ export function RegisterPage() {
             className="h-12 w-12 rounded-full border border-blue-100 object-cover"
           />
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Create Account</h1>
+            <h1 className="text-2xl font-bold text-slate-900">Student Registration</h1>
             <p className="text-sm text-slate-500">Register for the OSAS Lost &amp; Found Portal</p>
           </div>
         </div>
+        <p className="mb-5 rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-900">
+          OSAS must verify your student details before you can sign in. Your student ID is private
+          and is only used for verification.
+        </p>
 
         {errorMsg && (
           <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -75,9 +82,12 @@ export function RegisterPage() {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">First Name</label>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                First Name <span className="text-red-500">*</span>
+              </label>
               <input
                 type="text"
+                required
                 value={form.first_name}
                 onChange={(e) => setForm((p) => ({ ...p, first_name: e.target.value }))}
                 placeholder="Juan"
@@ -85,14 +95,69 @@ export function RegisterPage() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Last Name</label>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Last Name <span className="text-red-500">*</span>
+              </label>
               <input
                 type="text"
+                required
                 value={form.last_name}
                 onChange={(e) => setForm((p) => ({ ...p, last_name: e.target.value }))}
                 placeholder="Dela Cruz"
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0455e2] focus:ring-2 focus:ring-[#0455e2]/20 focus:outline-none"
               />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-sm font-medium text-slate-700">
+              Student ID <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={form.student_id}
+              onChange={(e) => setForm((p) => ({ ...p, student_id: e.target.value }))}
+              autoComplete="off"
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0455e2] focus:ring-2 focus:ring-[#0455e2]/20 focus:outline-none"
+            />
+            {fieldErrors.student_id?.map((err) => (
+              <p key={err} className="mt-1 text-xs text-red-600">{err}</p>
+            ))}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Department or Program <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={form.department}
+                onChange={(e) => setForm((p) => ({ ...p, department: e.target.value }))}
+                placeholder="e.g., BSIT"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0455e2] focus:ring-2 focus:ring-[#0455e2]/20 focus:outline-none"
+              />
+              {fieldErrors.department?.map((err) => (
+                <p key={err} className="mt-1 text-xs text-red-600">{err}</p>
+              ))}
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700">
+                Year and Section <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={form.year_section}
+                onChange={(e) => setForm((p) => ({ ...p, year_section: e.target.value }))}
+                placeholder="e.g., 2-A"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0455e2] focus:ring-2 focus:ring-[#0455e2]/20 focus:outline-none"
+              />
+              {fieldErrors.year_section?.map((err) => (
+                <p key={err} className="mt-1 text-xs text-red-600">{err}</p>
+              ))}
             </div>
           </div>
 
@@ -114,12 +179,14 @@ export function RegisterPage() {
           </div>
 
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700">Email Address</label>
+            <label className="mb-1 block text-sm font-medium text-slate-700">
+              Personal Email <span className="text-slate-400">(optional, private)</span>
+            </label>
             <input
               type="email"
               value={form.email}
               onChange={(e) => setForm((p) => ({ ...p, email: e.target.value }))}
-              placeholder="juan@campus.edu"
+              placeholder="name@example.com"
               className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-[#0455e2] focus:ring-2 focus:ring-[#0455e2]/20 focus:outline-none"
             />
             {fieldErrors.email?.map((err) => (
@@ -169,7 +236,7 @@ export function RegisterPage() {
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0455e2] px-4 py-2.5 text-sm font-semibold text-white shadow-md transition hover:bg-[#033ea8] disabled:opacity-60"
           >
             <UserPlus className="h-4 w-4" />
-            {submitting ? 'Creating account...' : 'Create Account'}
+            {submitting ? 'Submitting registration...' : 'Submit for OSAS Verification'}
           </button>
         </form>
 
